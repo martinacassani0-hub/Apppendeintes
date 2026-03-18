@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Pendientes</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+@keyframes spin { to { transform: rotate(360deg); } }
+input::placeholder, textarea::placeholder { color: #C7C7CC; }
+::-webkit-scrollbar { width: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #D1D1D6; border-radius: 3px; }
+button:hover { filter: brightness(0.97); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+const STORAGE_KEY = "martu-app-v2";
+
+const PRIORITY_CONFIG = {
+  alta: { label: "Alta", color: "#FF3B30", bg: "#FF3B3012" },
+  media: { label: "Media", color: "#FF9500", bg: "#FF950012" },
+  baja: { label: "Baja", color: "#34C759", bg: "#34C75912" },
+};
+
+const TABS = [
+  { id: "pendientes", label: "Pendientes", icon: "\u2611" },
+  { id: "notas", label: "Notas", icon: "\uD83D\uDCDD" },
+  { id: "wishlist", label: "Wishlist", icon: "\u2726" },
+];
+
+const DEFAULT_CATEGORIES = {
+  pendientes: ["Humand", "Personal", "Contratos"],
+  notas: ["Ideas", "Reuniones", "Personal"],
+  wishlist: ["Ropa", "Tech", "Deco", "Viajes"],
+};
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 6); }
+
+function timeAgo(ts) {
+  const d = Date.now() - ts;
+  if (d < 60000) return "Ahora";
+  if (d < 3600000) return Math.floor(d / 60000) + "m";
+  if (d < 86400000) return Math.floor(d / 3600000) + "h";
+  if (d < 172800000) return "Ayer";
+  return new Date(ts).toLocaleDateString("es-AR", { day: "numeric", month: "short" });
+}
+
+function dueStatus(dueAt) {
+  if (!dueAt) return null;
+  const now = Date.now();
+  const due = new Date(dueAt).getTime();
+  const diff = due - now;
+  if (diff < 0) return { label: "Vencida", color: "#FF3B30", bg: "#FF3B3012" };
+  if (diff < 3600000) return { label: "< 1h", color: "#FF3B30", bg: "#FF3B3012" };
+  if (diff < 86400000) return { label: "Hoy", color: "#FF9500", bg: "#FF950012" };
+  if (diff < 172800000) return { label: "Ma\u00f1ana", color: "#FF9500", bg: "#FF950012" };
+  return { label: new Date(dueAt).toLocaleDateString("es-AR", { day: "numeric", month: "short" }), color: "#8E8E93", bg: "transparent" };
+}
+
+function formatDueShort(dueAt) {
+  if (!dueAt) return "";
+  const d = new Date(dueAt);
+  return d.toLocaleDateString("es-AR", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" });
+}
+
+function loadStore() {
+  try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) return JSON.parse(raw); } catch (e) {}
+  return null;
+}
+function saveStore(data) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
+}
+
+const INITIAL = { pendientes: [], notas: [], wishlist: [], categories: { ...DEFAULT_CATEGORIES } };
+
+/* ═══ SIDEBAR ═══ */
+function Sidebar({ tab, categories, selected, onSelect, counts, onAddCat, onDelCat }) {
+  const [adding, setAdding] = useState(false);
+  const [val, setVal] = useState("");
+  const ref = useRef(null);
+  useEffect(() => { if (adding && ref.current) ref.current.focus(); }, [adding]);
+  const commit = () => { const v = val.trim(); if (v && !categories.includes(v)) onAddCat(v); setVal(""); setAdding(false); };
+
+  const smarts = tab === "pendientes"
+    ? [{ key: "__all__", icon: "\uD83D\uDCCB", label: "Todas" }, { key: "__overdue__", icon: "\u26A0", label: "Vencidas" }, { key: "__done__", icon: "\u2713", label: "Hechas" }]
+    : [{ key: "__all__", icon: tab === "notas" ? "\uD83D\uDCC4" : "\u2726", label: "Todas" }];
+
+  return (
+    <div style={S.sidebar}>
+      <div style={S.sidebarTop}>
+        {smarts.map((v) => (
+          <button key={v.key} onClick={() => onSelect(v.key)} style={{ ...S.sItem, ...(selected === v.key ? S.sItemActive : {}) }}>
+            <span style={S.sIcon}>{v.icon}</span><span style={S.sText}>{v.label}</span><span style={S.sCount}>{counts[v.key] || 0}</span>
+          </button>
+        ))}
+      </div>
+      <div style={S.sDivider} />
+      <div style={S.sCatHeader}>
+        <span style={S.sCatTitle}>Categor\u00edas</span>
+        <button onClick={() => setAdding(true)} style={S.sCatAdd}>+</button>
+      </div>
+      <div style={S.sCatList}>
+        {categories.map((c) => (
+          <button key={c} onClick={() => onSelect(c)} style={{ ...S.sItem, ...(selected === c ? S.sItemActive : {}) }}>
+            <span style={S.sIcon}>\uD83D\uDCC1</span><span style={S.sText}>{c}</span><span style={S.sCount}>{counts[c] || 0}</span>
+            {!DEFAULT_CATEGORIES[tab]?.includes(c) && <span onClick={(e) => { e.stopPropagation(); onDelCat(c); }} style={S.sDelCat}>\u00d7</span>}
+          </button>
+        ))}
+        {adding && <div style={{ padding: "4px 8px" }}>
+          <input ref={ref} value={val} onChange={(e) => setVal(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") setAdding(false); }}
+            onBlur={commit} placeholder="Nueva categor\u00eda..." style={S.catInput} />
+        </div>}
+      </div>
+    </div>
+  );
+}
+
+/* ═══ PENDIENTES ═══ */
+function PendientesList({ items, selectedId, onSelect, onNew, filter }) {
+  const list = items.filter((t) => {
+    if (filter === "__all__") return !t.done;
+    if (filter === "__done__") return t.done;
+    if (filter === "__overdue__") return !t.done && t.dueAt && new Date(t.dueAt).getTime() < Date.now();
+    return t.category === filter && !t.done;
+  }).sort((a, b) => b.createdAt - a.createdAt);
+  const titleMap = { "__all__": "Todas", "__done__": "Hechas", "__overdue__": "Vencidas" };
+  return (
+    <div style={S.list}>
+      <div style={S.listHeader}><h2 style={S.listTitle}>{titleMap[filter] || filter}</h2><button onClick={onNew} style={S.listNewBtn}>\u270F\uFE0F</button></div>
+      <div style={S.listScroll}>
+        {list.length === 0 && <div style={S.empty}><span style={{ fontSize: 28 }}>\uD83C\uDF89</span><span style={S.emptyTxt}>Nada por ac\u00e1</span></div>}
+        {list.map((t) => {
+          const ds = dueStatus(t.dueAt);
+          return (
+            <button key={t.id} onClick={() => onSelect(t.id)} style={{ ...S.listItem, ...(selectedId === t.id ? S.listItemActive : {}) }}>
+              <div style={S.listItemRow}>
+                <span style={{ ...S.listItemTitle, ...(t.done ? { textDecoration: "line-through", opacity: 0.4 } : {}) }}>{t.title || "Sin t\u00edtulo"}</span>
+                <span style={{ ...S.priDot, backgroundColor: PRIORITY_CONFIG[t.priority]?.color }} />
+              </div>
+              <div style={S.listItemMeta}>
+                <span style={S.listItemDate}>{timeAgo(t.createdAt)}</span>
+                {ds && <span style={{ fontSize: 10, padding: "1px 5px", borderRadius: 4, backgroundColor: ds.bg, color: ds.color, fontWeight: 500 }}>{ds.label}</span>}
+                {!ds && t.notes && <span style={S.listItemPreview}>{t.notes.substring(0, 45)}</span>}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PendienteDetail({ task, categories, onUpdate, onDelete, onToggle }) {
+  if (!task) return <div style={S.detail}><div style={S.detailEmpty}><span style={{ fontSize: 40, opacity: 0.2 }}>\u2611</span><span style={S.detailEmptyTxt}>Seleccion\u00e1 un pendiente</span></div></div>;
+  const ch = (f, v) => onUpdate(task.id, { [f]: v });
+  const ds = dueStatus(task.dueAt);
+  return (
+    <div style={S.detail}>
+      <div style={S.detailBar}>
+        <button onClick={() => onToggle(task.id)} style={{ ...S.checkBtn, ...(task.done ? S.checkDone : {}) }}>{task.done ? "\u2713" : ""}</button>
+        {ds && <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 5, backgroundColor: ds.bg, color: ds.color, fontWeight: 600, border: "1px solid " + ds.color + "25" }}>{ds.label}{task.dueAt ? " \u00b7 " + formatDueShort(task.dueAt) : ""}</span>}
+        <div style={{ flex: 1 }} /><button onClick={() => onDelete(task.id)} style={S.delBtn}>Eliminar</button>
+      </div>
+      <input value={task.title} onChange={(e) => ch("title", e.target.value)} placeholder="T\u00edtulo..." style={S.detailTitleInput} />
+      <div style={S.detailFields}>
+        <div style={S.fieldRow}><span style={S.fieldLabel}>Prioridad</span>
+          <div style={{ display: "flex", gap: 5 }}>{Object.entries(PRIORITY_CONFIG).map(([k, c]) => (
+            <button key={k} onClick={() => ch("priority", k)} style={{ ...S.priBtn, ...(task.priority === k ? { backgroundColor: c.bg, color: c.color, borderColor: c.color + "40", fontWeight: 600 } : {}) }}>{c.label}</button>
+          ))}</div>
+        </div>
+        <div style={S.fieldRow}><span style={S.fieldLabel}>Categor\u00eda</span>
+          <select value={task.category} onChange={(e) => ch("category", e.target.value)} style={S.selectField}>{categories.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+        </div>
+        <div style={S.fieldRow}><span style={S.fieldLabel}>Vence</span>
+          <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+            <input type="datetime-local" value={task.dueAt || ""} onChange={(e) => ch("dueAt", e.target.value)} style={{ ...S.textInput, flex: 1, colorScheme: "light" }} />
+            {task.dueAt && <button onClick={() => ch("dueAt", "")} style={{ ...S.delBtn, fontSize: 14, padding: "0 4px" }}>\u00d7</button>}
+          </div>
+        </div>
+      </div>
+      <textarea value={task.notes} onChange={(e) => ch("notes", e.target.value)} placeholder="Notas y contexto..." style={S.notesArea} />
+      <div style={S.detailFoot}><span style={S.footDate}>Creado {new Date(task.createdAt).toLocaleDateString("es-AR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span></div>
+    </div>
+  );
+}
+
+/* ═══ NOTAS ═══ */
+function NotasList({ items, selectedId, onSelect, onNew, filter }) {
+  const list = items.filter((n) => filter === "__all__" || n.category === filter).sort((a, b) => b.updatedAt - a.updatedAt);
+  return (
+    <div style={S.list}>
+      <div style={S.listHeader}><h2 style={S.listTitle}>{filter === "__all__" ? "Todas" : filter}</h2><button onClick={onNew} style={S.listNewBtn}>\u270F\uFE0F</button></div>
+      <div style={S.listScroll}>
+        {list.length === 0 && <div style={S.empty}><span style={{ fontSize: 28 }}>\uD83D\uDCDD</span><span style={S.emptyTxt}>Sin notas</span></div>}
+        {list.map((n) => (
+          <button key={n.id} onClick={() => onSelect(n.id)} style={{ ...S.listItem, ...(selectedId === n.id ? S.listItemActive : {}) }}>
+            <span style={S.listItemTitle}>{n.title || "Sin t\u00edtulo"}</span>
+            <div style={S.listItemMeta}><span style={S.listItemDate}>{timeAgo(n.updatedAt)}</span>{n.body && <span style={S.listItemPreview}>{n.body.substring(0, 50)}</span>}</div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function NotaDetail({ nota, categories, onUpdate, onDelete }) {
+  if (!nota) return <div style={S.detail}><div style={S.detailEmpty}><span style={{ fontSize: 40, opacity: 0.2 }}>\uD83D\uDCDD</span><span style={S.detailEmptyTxt}>Seleccion\u00e1 una nota</span></div></div>;
+  const ch = (f, v) => onUpdate(nota.id, { [f]: v, updatedAt: Date.now() });
+  return (
+    <div style={S.detail}>
+      <div style={S.detailBar}>
+        <select value={nota.category} onChange={(e) => ch("category", e.target.value)} style={{ ...S.selectField, maxWidth: 150 }}>{categories.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+        <div style={{ flex: 1 }} /><button onClick={() => onDelete(nota.id)} style={S.delBtn}>Eliminar</button>
+      </div>
+      <input value={nota.title} onChange={(e) => ch("title", e.target.value)} placeholder="T\u00edtulo..." style={S.detailTitleInput} />
+      <textarea value={nota.body} onChange={(e) => ch("body", e.target.value)} placeholder="Escrib\u00ed tu nota..." style={{ ...S.notesArea, flex: 1 }} />
+      <div style={S.detailFoot}><span style={S.footDate}>Editado {new Date(nota.updatedAt).toLocaleDateString("es-AR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span></div>
+    </div>
+  );
+}
+
+/* ═══ WISHLIST ═══ */
+function WishGallery({ items, filter, onNew, onSelect, selectedId }) {
+  const list = items.filter((w) => filter === "__all__" || w.category === filter).sort((a, b) => b.createdAt - a.createdAt);
+  return (
+    <div style={S.gallery}>
+      <div style={S.listHeader}><h2 style={S.listTitle}>{filter === "__all__" ? "Wishlist" : filter}</h2><button onClick={onNew} style={S.listNewBtn}>\uFF0B</button></div>
+      <div style={S.galleryScroll}>
+        {list.length === 0 && <div style={{ ...S.empty, padding: 60 }}><span style={{ fontSize: 28 }}>\u2726</span><span style={S.emptyTxt}>Agreg\u00e1 tu primer deseo</span></div>}
+        <div style={S.galleryGrid}>
+          {list.map((w) => (
+            <div key={w.id} onClick={() => onSelect(w.id)} style={{ ...S.gCard, ...(selectedId === w.id ? { boxShadow: "0 0 0 2px #007AFF" } : {}) }}>
+              <div style={S.gImgWrap}>
+                {w.imageUrl ? (
+                  <img src={w.imageUrl} alt={w.title} style={S.gImg} onError={(e) => { e.target.style.display = "none"; if(e.target.nextSibling) e.target.nextSibling.style.display = "flex"; }} />
+                ) : null}
+                <div style={{ ...S.gPlaceholder, display: w.imageUrl ? "none" : "flex" }}>\u2726</div>
+              </div>
+              <div style={S.gCardInfo}>
+                <span style={S.gCardTitle}>{w.title || "Sin t\u00edtulo"}</span>
+                {w.price && <span style={S.gCardPrice}>{w.price}</span>}
+                {w.link && <span style={S.gCardLink}>\u2197 Link</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WishDetail({ item, categories, onUpdate, onDelete }) {
+  const fileRef = useRef(null);
+  const [dragging, setDragging] = useState(false);
+
+  if (!item) return <div style={S.wishDet}><div style={S.detailEmpty}><span style={{ fontSize: 40, opacity: 0.2 }}>\u2726</span><span style={S.detailEmptyTxt}>Seleccion\u00e1 un item</span></div></div>;
+  const ch = (f, v) => onUpdate(item.id, { [f]: v });
+
+  const handleFile = (file) => {
+    if (!file || !file.type.startsWith("image/")) return;
+    if (file.size > 4 * 1024 * 1024) { alert("Imagen muy pesada (m\u00e1x 4MB)"); return; }
+    const reader = new FileReader();
+    reader.onload = (e) => ch("imageUrl", e.target.result);
+    reader.readAsDataURL(file);
+  };
+
+  const onDrop = (e) => { e.preventDefault(); setDragging(false); const f = e.dataTransfer?.files?.[0]; if (f) handleFile(f); };
+  const onDragOver = (e) => { e.preventDefault(); setDragging(true); };
+  const onDragLeave = () => setDragging(false);
+
+  return (
+    <div style={S.wishDet}>
+      <div style={S.detailBar}>
+        <select value={item.category} onChange={(e) => ch("category", e.target.value)} style={{ ...S.selectField, maxWidth: 130 }}>{categories.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+        <div style={{ flex: 1 }} /><button onClick={() => onDelete(item.id)} style={S.delBtn}>Eliminar</button>
+      </div>
+      {item.imageUrl ? (
+        <div style={S.wishImgPrev}>
+          <img src={item.imageUrl} alt="" style={S.wishImg} onError={(e) => { e.target.parentElement.style.display = "none"; }} />
+          <button onClick={() => ch("imageUrl", "")} style={S.imgRemoveBtn}>\u00d7</button>
+        </div>
+      ) : (
+        <div style={{ ...S.imgDropZone, ...(dragging ? S.imgDropZoneActive : {}) }}
+          onDrop={onDrop} onDragOver={onDragOver} onDragLeave={onDragLeave}
+          onClick={() => fileRef.current?.click()}>
+          <span style={{ fontSize: 22, opacity: 0.3 }}>\uD83D\uDCF7</span>
+          <span style={{ fontSize: 11, color: "#8E8E93" }}>Arrastr\u00e1 o hac\u00e9 clic para subir</span>
+          <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }}
+            onChange={(e) => { handleFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </div>
+      )}
+      <input value={item.title} onChange={(e) => ch("title", e.target.value)} placeholder="Nombre..." style={S.detailTitleInput} />
+      <div style={S.detailFields}>
+        <div style={S.fieldRow}><span style={S.fieldLabel}>Precio</span><input value={item.price || ""} onChange={(e) => ch("price", e.target.value)} placeholder="$150 USD" style={S.textInput} /></div>
+        <div style={S.fieldRow}><span style={S.fieldLabel}>Link</span>
+          <div style={{ flex: 1, display: "flex", gap: 5, alignItems: "center" }}>
+            <input value={item.link || ""} onChange={(e) => ch("link", e.target.value)} placeholder="https://..." style={{ ...S.textInput, flex: 1 }} />
+            {item.link && <a href={item.link} target="_blank" rel="noopener noreferrer" style={S.linkOut}>\u2197</a>}
+          </div>
+        </div>
+        <div style={S.fieldRow}><span style={S.fieldLabel}>Imagen</span><input value={item.imageUrl?.startsWith("data:") ? "(archivo subido)" : item.imageUrl || ""} onChange={(e) => ch("imageUrl", e.target.value)} placeholder="O peg\u00e1 una URL..." style={{ ...S.textInput, flex: 1 }} readOnly={item.imageUrl?.startsWith("data:")} /></div>
+      </div>
+      <textarea value={item.notes || ""} onChange={(e) => ch("notes", e.target.value)} placeholder="Notas..." style={{ ...S.notesArea, flex: 1, minHeight: 60 }} />
+    </div>
+  );
+}
+
+/* ═══ MAIN APP ═══ */
+function App() {
+  const [data, setData] = useState(INITIAL);
+  const [tab, setTab] = useState("pendientes");
+  const [selCat, setSelCat] = useState({ pendientes: "__all__", notas: "__all__", wishlist: "__all__" });
+  const [selId, setSelId] = useState({ pendientes: null, notas: null, wishlist: null });
+  const [loaded, setLoaded] = useState(false);
+  const timer = useRef(null);
+
+  useEffect(() => {
+    const d = loadStore();
+    if (d) setData({ pendientes: d.pendientes || [], notas: d.notas || [], wishlist: d.wishlist || [], categories: { ...DEFAULT_CATEGORIES, ...d.categories } });
+    setLoaded(true);
+  }, []);
+
+  const persist = useCallback((nd) => { setData(nd); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => saveStore(nd), 400); }, []);
+
+  const addItem = (type, item) => { persist({ ...data, [type]: [item, ...data[type]] }); setSelId((p) => ({ ...p, [type]: item.id })); };
+  const updateItem = (type, id, u) => { persist({ ...data, [type]: data[type].map((i) => (i.id === id ? { ...i, ...u } : i)) }); };
+  const deleteItem = (type, id) => { persist({ ...data, [type]: data[type].filter((i) => i.id !== id) }); setSelId((p) => ({ ...p, [type]: null })); };
+  const addCat = (type, n) => { persist({ ...data, categories: { ...data.categories, [type]: [...data.categories[type], n] } }); };
+  const delCat = (type, n) => {
+    const fb = data.categories[type].filter((c) => c !== n)[0] || "Personal";
+    persist({ ...data, categories: { ...data.categories, [type]: data.categories[type].filter((c) => c !== n) }, [type]: data[type].map((i) => (i.category === n ? { ...i, category: fb } : i)) });
+    if (selCat[type] === n) setSelCat((p) => ({ ...p, [type]: "__all__" }));
+  };
+
+  const getCounts = (type) => {
+    const c = {};
+    if (type === "pendientes") { c.__all__ = 0; c.__done__ = 0; c.__overdue__ = 0; data.pendientes.forEach((t) => { if (t.done) c.__done__++; else { c.__all__++; c[t.category] = (c[t.category] || 0) + 1; if (t.dueAt && new Date(t.dueAt).getTime() < Date.now()) c.__overdue__++; } }); }
+    else { c.__all__ = data[type].length; data[type].forEach((i) => { c[i.category] = (c[i.category] || 0) + 1; }); }
+    return c;
+  };
+
+  const newPendiente = () => { const cat = selCat.pendientes.startsWith("__") ? (data.categories.pendientes[0] || "Personal") : selCat.pendientes; addItem("pendientes", { id: uid(), title: "", priority: "media", category: cat, notes: "", done: false, dueAt: "", createdAt: Date.now() }); };
+  const newNota = () => { const cat = selCat.notas === "__all__" ? (data.categories.notas[0] || "Personal") : selCat.notas; addItem("notas", { id: uid(), title: "", body: "", category: cat, createdAt: Date.now(), updatedAt: Date.now() }); };
+  const newWish = () => { const cat = selCat.wishlist === "__all__" ? (data.categories.wishlist[0] || "Personal") : selCat.wishlist; addItem("wishlist", { id: uid(), title: "", imageUrl: "", link: "", price: "", notes: "", category: cat, createdAt: Date.now() }); };
+
+  if (!loaded) return <div style={S.loadWrap}><div style={S.spinner} /><span style={{ color: "#8E8E93", fontSize: 13 }}>Cargando...</span></div>;
+
+  const cats = data.categories[tab] || [];
+  const counts = getCounts(tab);
+
+  return (
+    <div style={S.app}>
+      <div style={S.tabBar}>
+        {TABS.map((t) => (
+          <button key={t.id} onClick={() => setTab(t.id)} style={{ ...S.tabBtn, ...(tab === t.id ? S.tabBtnActive : {}) }}>
+            <span style={S.tabIcon}>{t.icon}</span><span>{t.label}</span>
+          </button>
+        ))}
+      </div>
+      <div style={S.content}>
+        <Sidebar tab={tab} categories={cats} selected={selCat[tab]} onSelect={(c) => setSelCat((p) => ({ ...p, [tab]: c }))} counts={counts} onAddCat={(n) => addCat(tab, n)} onDelCat={(n) => delCat(tab, n)} />
+
+        {tab === "pendientes" && <>
+          <PendientesList items={data.pendientes} selectedId={selId.pendientes} onSelect={(id) => setSelId((p) => ({ ...p, pendientes: id }))} onNew={newPendiente} filter={selCat.pendientes} />
+          <PendienteDetail task={data.pendientes.find((t) => t.id === selId.pendientes)} categories={cats} onUpdate={(id, u) => updateItem("pendientes", id, u)} onDelete={(id) => deleteItem("pendientes", id)} onToggle={(id) => updateItem("pendientes", id, { done: !data.pendientes.find((t) => t.id === id)?.done })} />
+        </>}
+
+        {tab === "notas" && <>
+          <NotasList items={data.notas} selectedId={selId.notas} onSelect={(id) => setSelId((p) => ({ ...p, notas: id }))} onNew={newNota} filter={selCat.notas} />
+          <NotaDetail nota={data.notas.find((n) => n.id === selId.notas)} categories={cats} onUpdate={(id, u) => updateItem("notas", id, u)} onDelete={(id) => deleteItem("notas", id)} />
+        </>}
+
+        {tab === "wishlist" && <>
+          <WishGallery items={data.wishlist} filter={selCat.wishlist} onNew={newWish} onSelect={(id) => setSelId((p) => ({ ...p, wishlist: id }))} selectedId={selId.wishlist} />
+          <WishDetail item={data.wishlist.find((w) => w.id === selId.wishlist)} categories={cats} onUpdate={(id, u) => updateItem("wishlist", id, u)} onDelete={(id) => deleteItem("wishlist", id)} />
+        </>}
+      </div>
+    </div>
+  );
+}
+
+/* ═══ STYLES ═══ */
+const S = {
+  app: { display: "flex", flexDirection: "column", height: "100vh", fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif', color: "#1D1D1F", overflow: "hidden", fontSize: 14 },
+  tabBar: { display: "flex", borderBottom: "1px solid #E5E5EA", backgroundColor: "#FBFBFD", padding: "0 8px", flexShrink: 0 },
+  tabBtn: { display: "flex", alignItems: "center", gap: 6, padding: "10px 16px", border: "none", background: "none", cursor: "pointer", fontSize: 13, color: "#8E8E93", borderBottom: "2px solid transparent", transition: "all 0.15s", fontFamily: "inherit" },
+  tabBtnActive: { color: "#007AFF", borderBottomColor: "#007AFF", fontWeight: 600 },
+  tabIcon: { fontSize: 14 },
+  content: { display: "flex", flex: 1, overflow: "hidden" },
+  sidebar: { width: 195, minWidth: 195, backgroundColor: "#F2F2F7", borderRight: "1px solid #E5E5EA", display: "flex", flexDirection: "column", overflowY: "auto", flexShrink: 0 },
+  sidebarTop: { padding: "10px 8px 4px" },
+  sDivider: { height: 1, backgroundColor: "#D1D1D6", margin: "4px 14px" },
+  sCatHeader: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 14px 2px" },
+  sCatTitle: { fontSize: 10, fontWeight: 600, textTransform: "uppercase", color: "#8E8E93", letterSpacing: 0.5 },
+  sCatAdd: { background: "none", border: "none", color: "#007AFF", fontSize: 17, cursor: "pointer", padding: "0 4px", lineHeight: 1, fontWeight: 300 },
+  sCatList: { padding: "4px 8px", flex: 1 },
+  sItem: { display: "flex", alignItems: "center", width: "100%", padding: "5px 8px", border: "none", borderRadius: 6, backgroundColor: "transparent", cursor: "pointer", textAlign: "left", fontSize: 13, color: "#1D1D1F", gap: 6, transition: "background-color 0.1s", fontFamily: "inherit" },
+  sItemActive: { backgroundColor: "#007AFF", color: "#FFF" },
+  sIcon: { fontSize: 12, width: 16, textAlign: "center", flexShrink: 0 },
+  sText: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  sCount: { fontSize: 11, opacity: 0.5, minWidth: 14, textAlign: "right" },
+  sDelCat: { fontSize: 13, opacity: 0.35, cursor: "pointer", padding: "0 2px", marginLeft: 2 },
+  catInput: { width: "100%", padding: "5px 7px", border: "1px solid #D1D1D6", borderRadius: 5, fontSize: 12, outline: "none", fontFamily: "inherit", backgroundColor: "#FFF", boxSizing: "border-box" },
+  list: { width: 270, minWidth: 230, borderRight: "1px solid #E5E5EA", display: "flex", flexDirection: "column", flexShrink: 0 },
+  listHeader: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px 10px", borderBottom: "1px solid #F2F2F7" },
+  listTitle: { fontSize: 15, fontWeight: 600, margin: 0 },
+  listNewBtn: { background: "none", border: "none", cursor: "pointer", padding: 3, fontSize: 15 },
+  listScroll: { flex: 1, overflowY: "auto" },
+  empty: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 36, opacity: 0.5, gap: 5 },
+  emptyTxt: { fontSize: 12, color: "#8E8E93" },
+  listItem: { display: "block", width: "100%", padding: "8px 14px", border: "none", borderBottom: "1px solid #F2F2F7", backgroundColor: "transparent", cursor: "pointer", textAlign: "left", fontFamily: "inherit" },
+  listItemActive: { backgroundColor: "#F2F2F7" },
+  listItemRow: { display: "flex", alignItems: "center", gap: 6 },
+  listItemTitle: { fontSize: 13, fontWeight: 500, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  priDot: { width: 7, height: 7, borderRadius: "50%", flexShrink: 0 },
+  listItemMeta: { display: "flex", gap: 6, marginTop: 2, alignItems: "center" },
+  listItemDate: { fontSize: 10, color: "#8E8E93", flexShrink: 0 },
+  listItemPreview: { fontSize: 11, color: "#8E8E93", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  detail: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" },
+  detailEmpty: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", flex: 1, gap: 4 },
+  detailEmptyTxt: { fontSize: 13, color: "#8E8E93" },
+  detailBar: { display: "flex", alignItems: "center", padding: "10px 16px 4px", gap: 8 },
+  checkBtn: { width: 22, height: 22, borderRadius: "50%", border: "2px solid #D1D1D6", backgroundColor: "transparent", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: "transparent", transition: "all 0.15s", flexShrink: 0 },
+  checkDone: { backgroundColor: "#34C759", borderColor: "#34C759", color: "#FFF" },
+  delBtn: { background: "none", border: "none", color: "#FF3B30", fontSize: 12, cursor: "pointer", padding: "2px 6px", borderRadius: 4, fontFamily: "inherit", opacity: 0.6 },
+  detailTitleInput: { fontSize: 20, fontWeight: 600, border: "none", outline: "none", padding: "2px 16px 8px", fontFamily: "inherit", color: "#1D1D1F", width: "100%", boxSizing: "border-box", letterSpacing: "-0.2px", backgroundColor: "transparent" },
+  detailFields: { padding: "0 16px", display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 },
+  fieldRow: { display: "flex", alignItems: "center", gap: 8 },
+  fieldLabel: { fontSize: 12, color: "#8E8E93", width: 65, flexShrink: 0 },
+  priBtn: { padding: "3px 11px", border: "1px solid #E5E5EA", borderRadius: 14, backgroundColor: "#F9F9F9", cursor: "pointer", fontSize: 11, fontFamily: "inherit", color: "#8E8E93", transition: "all 0.12s" },
+  selectField: { padding: "4px 24px 4px 8px", border: "1px solid #E5E5EA", borderRadius: 6, fontSize: 12, fontFamily: "inherit", color: "#1D1D1F", backgroundColor: "#F9F9F9", outline: "none", cursor: "pointer", appearance: "none", backgroundImage: "url(\"data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1L4 4L7 1' stroke='%238E8E93' stroke-width='1.2' stroke-linecap='round'/%3E%3C/svg%3E\")", backgroundRepeat: "no-repeat", backgroundPosition: "right 7px center" },
+  textInput: { padding: "4px 8px", border: "1px solid #E5E5EA", borderRadius: 6, fontSize: 12, fontFamily: "inherit", color: "#1D1D1F", backgroundColor: "#F9F9F9", outline: "none" },
+  notesArea: { flex: 1, padding: "8px 16px", border: "none", outline: "none", fontSize: 13, fontFamily: "inherit", color: "#1D1D1F", resize: "none", lineHeight: 1.55, backgroundColor: "transparent" },
+  detailFoot: { padding: "5px 16px 10px", borderTop: "1px solid #F2F2F7" },
+  footDate: { fontSize: 10, color: "#8E8E93" },
+  gallery: { flex: 1, display: "flex", flexDirection: "column", minWidth: 280 },
+  galleryScroll: { flex: 1, overflowY: "auto", padding: "8px 12px" },
+  galleryGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(145px, 1fr))", gap: 10 },
+  gCard: { borderRadius: 10, overflow: "hidden", cursor: "pointer", backgroundColor: "#F9F9FB", border: "1px solid #E8E8ED", transition: "box-shadow 0.12s" },
+  gImgWrap: { width: "100%", aspectRatio: "1", overflow: "hidden", backgroundColor: "#F2F2F7", position: "relative" },
+  gImg: { width: "100%", height: "100%", objectFit: "cover", display: "block" },
+  gPlaceholder: { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, color: "#D1D1D6" },
+  gCardInfo: { padding: "7px 9px 8px" },
+  gCardTitle: { fontSize: 12, fontWeight: 500, display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  gCardPrice: { fontSize: 11, color: "#8E8E93", marginTop: 1, display: "block" },
+  gCardLink: { fontSize: 10, color: "#007AFF", marginTop: 2, display: "inline-block" },
+  wishDet: { width: 260, minWidth: 220, display: "flex", flexDirection: "column", overflow: "hidden", borderLeft: "1px solid #E5E5EA", flexShrink: 0 },
+  wishImgPrev: { margin: "0 16px 6px", borderRadius: 8, overflow: "hidden", maxHeight: 180, backgroundColor: "#F2F2F7", position: "relative" },
+  wishImg: { width: "100%", maxHeight: 180, objectFit: "cover", display: "block" },
+  imgRemoveBtn: { position: "absolute", top: 6, right: 6, width: 22, height: 22, borderRadius: "50%", backgroundColor: "rgba(0,0,0,0.5)", color: "#FFF", border: "none", cursor: "pointer", fontSize: 14, display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1 },
+  imgDropZone: { margin: "0 16px 6px", borderRadius: 8, border: "2px dashed #D1D1D6", padding: "20px 12px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, cursor: "pointer", transition: "all 0.15s", backgroundColor: "#FAFAFA" },
+  imgDropZoneActive: { borderColor: "#007AFF", backgroundColor: "#007AFF08" },
+  linkOut: { display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, borderRadius: 6, backgroundColor: "#007AFF", color: "#FFF", fontSize: 13, textDecoration: "none", flexShrink: 0, fontWeight: 600 },
+  loadWrap: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100vh", gap: 10, fontFamily: '-apple-system, sans-serif' },
+  spinner: { width: 20, height: 20, borderRadius: "50%", border: "2.5px solid #E5E5EA", borderTopColor: "#007AFF", animation: "spin 0.8s linear infinite" },
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
